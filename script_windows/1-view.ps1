@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
 $Python = Join-Path $Root ".venv\Scripts\python.exe"
-$Scene = Join-Path $Root "dog_sim\scene.xml"
+$Scene = Join-Path $Root "dog_sim\park.xml"
 
 Write-Host "Python: $Python"
 Write-Host "Scene:  $Scene"

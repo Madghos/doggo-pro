@@ -1,0 +1,133 @@
+<mujoco model="unitree_a1_park">
+  <include file="../assets/menagerie/unitree_a1/a1.xml"/>
+  <include file="arena.xml"/>
+
+  <statistic center="0.65 0.10 0.53" extent="4.5"/>
+  <visual>
+    <headlight diffuse="0.24 0.24 0.22" ambient="0.46 0.45 0.43" specular="0.06 0.06 0.06"/>
+    <rgba haze="0.72 0.82 0.81 1"/>
+    <quality shadowsize="2048" offsamples="4"/>
+    <map shadowclip="3" fogstart="3" fogend="8"/>
+    <global azimuth="126" elevation="-22"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.35 0.63 0.83" rgb2="0.81 0.89 0.84" width="128" height="768"/>
+    <texture type="2d" name="grass" builtin="flat" mark="random" random="0.32"
+             rgb1="0.33 0.47 0.23" rgb2="0.33 0.47 0.23" markrgb="0.37 0.51 0.26" width="128" height="128"/>
+    <texture type="2d" name="gravel" builtin="flat" mark="random" random="0.44"
+             rgb1="0.64 0.57 0.44" rgb2="0.64 0.57 0.44" markrgb="0.70 0.64 0.51" width="128" height="128"/>
+    <material name="groundplane" texture="grass" texuniform="true" texrepeat="2 2" specular="0"/>
+    <material name="gravel" texture="gravel" texuniform="true" texrepeat="2 2" specular="0"/>
+    <material name="stone" rgba="0.65 0.64 0.56 1" specular="0"/>
+    <material name="bark" rgba="0.34 0.24 0.16 1" specular="0"/>
+    <material name="leaves" rgba="0.26 0.43 0.21 1" specular="0"/>
+    <material name="young_leaves" rgba="0.44 0.56 0.24 1" specular="0"/>
+    <material name="wood" rgba="0.57 0.36 0.20 1" specular="0.12"/>
+    <material name="metal" rgba="0.20 0.25 0.22 1" specular="0.20"/>
+  </asset>
+
+  <default>
+    <default class="park">
+      <geom contype="0" conaffinity="0"/>
+      <default class="trunk">
+        <geom type="capsule" material="bark"/>
+      </default>
+      <default class="canopy">
+        <geom type="ellipsoid" material="leaves"/>
+      </default>
+      <default class="bench_wood">
+        <geom type="box" material="wood"/>
+      </default>
+      <default class="bench_metal">
+        <geom type="box" material="metal"/>
+      </default>
+      <default class="tuft">
+        <geom type="ellipsoid" size="0.17 0.12 0.13" material="young_leaves"/>
+      </default>
+      <default class="flower">
+        <geom type="sphere" size="0.033" rgba="0.95 0.74 0.25 1"/>
+      </default>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="sun" pos="-3 -4 7" dir="0.35 0.45 -1" directional="true"
+           diffuse="0.69 0.64 0.54" specular="0.15 0.15 0.13" castshadow="true"/>
+    <light name="fill" pos="3 4 5" dir="-0.4 -0.4 -1" directional="true"
+           diffuse="0.21 0.25 0.29" specular="0 0 0" castshadow="false"/>
+
+    <!-- A flush path lets every goal position share the same collision plane. -->
+    <geom class="park" type="box" pos="0 0 -0.019" size="14 0.84 0.02" material="gravel"/>
+    <geom class="park" type="box" pos="0 0.87 -0.015" size="14 0.030 0.022" material="stone"/>
+    <geom class="park" type="box" pos="0 -0.87 -0.015" size="14 0.030 0.022" material="stone"/>
+
+    <body pos="-2.6 2.45 0">
+      <geom class="trunk" fromto="0 0 0 0.07 0 1.55" size="0.115"/>
+      <geom class="trunk" fromto="0.04 0 0.88 -0.34 0.11 1.48" size="0.052"/>
+      <geom class="canopy" pos="0.05 0 1.80" size="0.69 0.60 0.73"/>
+      <geom class="canopy" pos="-0.43 0.14 1.53" size="0.56 0.50 0.52"/>
+      <geom class="canopy" pos="0.46 -0.09 1.65" size="0.51 0.44 0.55" material="young_leaves"/>
+    </body>
+    <body pos="0.35 3.25 0">
+      <geom class="trunk" fromto="0 0 0 0 0.04 1.67" size="0.13"/>
+      <geom class="trunk" fromto="0 0.04 1.00 0.46 -0.08 1.65" size="0.060"/>
+      <geom class="canopy" pos="-0.23 0.02 1.91" size="0.71 0.62 0.71"/>
+      <geom class="canopy" pos="0.37 -0.09 1.78" size="0.59 0.58 0.63"/>
+      <geom class="canopy" pos="0.06 0.12 2.23" size="0.65 0.53 0.52" material="young_leaves"/>
+    </body>
+    <body pos="3.55 2.15 0">
+      <geom class="trunk" fromto="0 0 0 -0.08 0.04 1.11" size="0.087"/>
+      <geom class="canopy" pos="-0.15 0.01 1.36" size="0.54 0.47 0.60"/>
+      <geom class="canopy" pos="0.24 0.03 1.33" size="0.42 0.41 0.48" material="young_leaves"/>
+      <geom class="canopy" pos="-0.03 -0.13 1.68" size="0.49 0.40 0.42"/>
+    </body>
+    <body pos="5.05 4.35 0">
+      <geom class="trunk" fromto="0 0 0 0.07 -0.04 1.70" size="0.135"/>
+      <geom class="canopy" pos="-0.22 0.09 1.99" size="0.76 0.63 0.71"/>
+      <geom class="canopy" pos="0.44 -0.06 1.86" size="0.67 0.56 0.61"/>
+      <geom class="canopy" pos="0.11 -0.08 2.36" size="0.57 0.50 0.52" material="young_leaves"/>
+    </body>
+    <body pos="-4.25 -2.35 0">
+      <geom class="trunk" fromto="0 0 0 0.03 0.08 1.32" size="0.102"/>
+      <geom class="canopy" pos="-0.24 0.02 1.58" size="0.59 0.54 0.66"/>
+      <geom class="canopy" pos="0.27 0.14 1.73" size="0.56 0.50 0.61" material="young_leaves"/>
+      <geom class="canopy" pos="0.02 0.14 1.97" size="0.52 0.47 0.53"/>
+    </body>
+
+    <body pos="1.88 1.56 0">
+      <geom class="bench_wood" pos="0 -0.12 0.38" size="0.48 0.054 0.023"/>
+      <geom class="bench_wood" pos="0 0 0.38" size="0.48 0.054 0.023"/>
+      <geom class="bench_wood" pos="0 0.12 0.38" size="0.48 0.054 0.023"/>
+      <geom class="bench_wood" pos="0 0.16 0.53" size="0.48 0.024 0.054"/>
+      <geom class="bench_wood" pos="0 0.16 0.66" size="0.48 0.024 0.054"/>
+      <geom class="bench_metal" pos="-0.36 -0.12 0.18" size="0.024 0.024 0.18"/>
+      <geom class="bench_metal" pos="0.36 -0.12 0.18" size="0.024 0.024 0.18"/>
+      <geom class="bench_metal" pos="-0.36 0.18 0.35" size="0.024 0.024 0.35"/>
+      <geom class="bench_metal" pos="0.36 0.18 0.35" size="0.024 0.024 0.35"/>
+    </body>
+
+    <body pos="-1.85 1.29 0">
+      <geom class="tuft" pos="0 0 0.08" material="leaves"/>
+      <geom class="tuft" pos="0.22 0.08 0.08"/>
+      <geom class="tuft" pos="0.39 0 0.07" material="leaves"/>
+      <geom class="flower" pos="-0.07 -0.05 0.18"/>
+      <geom class="flower" pos="0.09 -0.01 0.20" rgba="0.94 0.88 0.71 1"/>
+      <geom class="flower" pos="0.23 0.03 0.20"/>
+      <geom class="flower" pos="0.39 -0.04 0.19"/>
+    </body>
+    <body pos="2.56 -1.39 0">
+      <geom class="tuft" pos="-0.22 0.01 0.08"/>
+      <geom class="tuft" pos="0 0 0.07" material="leaves"/>
+      <geom class="tuft" pos="0.25 0.06 0.07"/>
+      <geom class="flower" pos="-0.27 0.03 0.20"/>
+      <geom class="flower" pos="-0.14 -0.04 0.18" rgba="0.94 0.88 0.71 1"/>
+      <geom class="flower" pos="0.08 0 0.17"/>
+      <geom class="flower" pos="0.24 0.07 0.20" rgba="0.94 0.88 0.71 1"/>
+    </body>
+    <geom class="tuft" pos="3.28 2.05 0.11" size="0.30 0.24 0.20"/>
+    <geom class="tuft" pos="3.58 1.91 0.09" size="0.23 0.19 0.16" material="leaves"/>
+    <geom class="tuft" pos="-2.80 2.20 0.10" size="0.32 0.22 0.18"/>
+    <geom class="tuft" pos="4.60 1.17 0.09" size="0.28 0.21 0.13" material="leaves"/>
+  </worldbody>
+</mujoco>

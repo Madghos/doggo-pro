@@ -1,13 +1,17 @@
 """Feedback-controlled trot for the physical Unitree A1 in MuJoCo."""
 
+from dataclasses import dataclass
+
 import mujoco
 import numpy as np
 
 
 LEGS = ("FR", "FL", "RR", "RL")
 JOINTS = [f"{leg}_{joint}" for leg in LEGS for joint in ("hip", "thigh", "calf")]
-GOAL_RADIUS = 0.18
-SETTLE_TIME = 0.4
+GOAL_RADIUS = 0.12
+STOP_RADIUS = 0.055
+STOP_SPEED = 0.05
+SETTLE_TIME = 1.5
 
 
 class Expert:
@@ -17,9 +21,6 @@ class Expert:
         mujoco.mj_forward(model, home)
         actuators = [model.actuator(name).id for name in JOINTS]
         self.home = home.ctrl[actuators].copy()
-        root_joint = model.body("trunk").jntadr[0]
-        self.root_dof = model.jnt_dofadr[root_joint]
-
         self.hips = np.array([model.body(f"{leg}_hip").pos for leg in LEGS])
         self.hip_offsets = np.array([model.body(f"{leg}_thigh").pos[1] for leg in LEGS])
         self.thigh_length = abs(model.body("FR_calf").pos[2])
@@ -57,11 +58,11 @@ class Expert:
         """Return the 12 joint position targets in radians, ordered by JOINTS."""
         local_goal = goal_in_body_frame(data, goal)
         distance = np.linalg.norm(local_goal)
-        if distance <= GOAL_RADIUS * 0.7:
+        if distance <= STOP_RADIUS:
             return self.home.copy()
 
         heading = np.arctan2(local_goal[1], local_goal[0])
-        speed = np.clip(0.9 * distance, 0.12, 0.55)
+        speed = np.clip(0.7 * distance, 0.12, 0.55)
         forward = speed * max(0.0, np.cos(heading))
         lateral = 0.35 * speed * np.sin(heading)
         turn = np.clip(2.0 * heading, -1.35, 1.35)
@@ -85,13 +86,26 @@ class Expert:
         feet[:, 2] += 0.065 * np.sin(np.pi * swing)**2
         return self._joint_targets(feet)
 
-    def at_rest_near_goal(self, data: mujoco.MjData, goal: np.ndarray) -> bool:
-        speed = np.linalg.norm(data.qvel[self.root_dof : self.root_dof + 2])
-        return bool(distance_to_goal(data, goal) <= GOAL_RADIUS and speed <= 0.10)
-
 
 def distance_to_goal(data: mujoco.MjData, goal: np.ndarray) -> float:
     return float(np.linalg.norm(data.body("trunk").xpos[:2] - goal))
+
+
+def at_rest_near_goal(distance: float, velocity_xy: np.ndarray) -> bool:
+    return bool(distance <= GOAL_RADIUS and np.linalg.norm(velocity_xy) <= STOP_SPEED)
+
+
+@dataclass
+class GoalVisit:
+    entered: bool = False
+    left_after_entry: bool = False
+    hold_frames: int = 0
+
+    def update(self, distance: float, velocity_xy: np.ndarray) -> None:
+        inside = distance <= GOAL_RADIUS
+        self.left_after_entry |= self.entered and not inside
+        self.entered |= inside
+        self.hold_frames = self.hold_frames + 1 if at_rest_near_goal(distance, velocity_xy) else 0
 
 
 def goal_in_body_frame(data: mujoco.MjData, goal: np.ndarray) -> np.ndarray:

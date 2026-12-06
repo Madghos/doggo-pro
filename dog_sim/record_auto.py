@@ -20,14 +20,16 @@ from lerobot.utils.visualization_utils import (
     shutdown_visualization,
 )
 
-from dog_sim.expert import Expert, GOAL_RADIUS, SETTLE_TIME, distance_to_goal, has_fallen
+from dog_sim.expert import Expert, GOAL_RADIUS, SETTLE_TIME, GoalVisit, distance_to_goal, has_fallen
 from dog_sim.robot import DogSim, DogSimConfig, native_to_scaled, q_to_dict
 
 logger = logging.getLogger(__name__)
 
 START_JITTER_RADIUS = 0.5  # meters
-ROUTE_DISTANCE_MIN = 0.6
+ROUTE_DISTANCE_MIN = 0.30
 ROUTE_DISTANCE_MAX = 2.5
+SHORT_ROUTE_DISTANCE_MAX = 0.65
+SHORT_ROUTE_FRACTION = 0.35
 
 
 @dataclass
@@ -43,9 +45,11 @@ class RecordAutoConfig:
     goal_jitter: float = 0.0
     # Sample the start position, initial heading, and goal relative to the start.
     diverse_routes: bool = False
+    goal_hold_s: float = 4.0
     seed: int | None = None
     camera: bool = True
     legacy_observations: bool = False
+    egocentric_overhead: bool = False
     display_data: bool = False
 
 
@@ -64,15 +68,18 @@ def record_auto(cfg: RecordAutoConfig) -> LeRobotDataset:
     if not cfg.diverse_routes and np.linalg.norm(center - start) <= GOAL_RADIUS + cfg.goal_jitter:
         raise ValueError("The start must be outside the goal radius for every sampled goal.")
     duration = cfg.dataset.episode_time_s
+    if not np.isfinite(cfg.goal_hold_s) or cfg.goal_hold_s < SETTLE_TIME:
+        raise ValueError(f"goal_hold_s must be at least {SETTLE_TIME}.")
     if (cfg.dataset.fps < 1 or cfg.dataset.num_episodes < 1
-            or not np.isfinite(duration) or duration <= SETTLE_TIME):
-        raise ValueError("Use positive fps and num_episodes, and episode_time_s above 0.4.")
+            or not np.isfinite(duration) or duration <= cfg.goal_hold_s):
+        raise ValueError("Use positive fps and num_episodes, and episode_time_s above goal_hold_s.")
     max_frames = int(duration * cfg.dataset.fps)
     rng = np.random.default_rng(cfg.seed)
     robot = DogSim(DogSimConfig(
         fps=cfg.dataset.fps,
         camera=cfg.camera,
         legacy_observations=cfg.legacy_observations,
+        egocentric_overhead=cfg.egocentric_overhead,
         start_x=cfg.start_x,
         start_y=cfg.start_y,
         goal_x=cfg.goal_x,
@@ -105,7 +112,7 @@ def record_auto(cfg: RecordAutoConfig) -> LeRobotDataset:
     wanted = cfg.dataset.num_episodes
     attempts = 0
     visualization_started = False
-    settle_frames = int(np.ceil(SETTLE_TIME * cfg.dataset.fps))
+    settle_frames = int(np.ceil(cfg.goal_hold_s * cfg.dataset.fps))
     try:
         with VideoEncodingManager(dataset):
             robot.connect()
@@ -118,13 +125,15 @@ def record_auto(cfg: RecordAutoConfig) -> LeRobotDataset:
                 direction = sample_direction(rng)
                 if cfg.diverse_routes:
                     spawn = start + START_JITTER_RADIUS * np.sqrt(rng.random()) * direction
-                    goal = spawn + sample_direction(rng) * rng.uniform(
-                        ROUTE_DISTANCE_MIN, ROUTE_DISTANCE_MAX
-                    )
+                    short_route = rng.random() < SHORT_ROUTE_FRACTION
+                    near = ROUTE_DISTANCE_MIN if short_route else SHORT_ROUTE_DISTANCE_MAX
+                    far = SHORT_ROUTE_DISTANCE_MAX if short_route else ROUTE_DISTANCE_MAX
+                    goal = spawn + sample_direction(rng) * rng.uniform(near, far)
                     robot.reset(goal, start=spawn, yaw=rng.uniform(-np.pi, np.pi))
                 else:
                     robot.reset(center + cfg.goal_jitter * np.sqrt(rng.random()) * direction)
-                settled = 0
+                visit = GoalVisit()
+                stationary_frames = 0
                 reason = "time limit"
                 for _ in range(max_frames):
                     observation = robot.get_observation()
@@ -141,12 +150,20 @@ def record_auto(cfg: RecordAutoConfig) -> LeRobotDataset:
                     if has_fallen(robot.data):
                         reason = "fall"
                         break
-                    settled = settled + 1 if expert.at_rest_near_goal(robot.data, robot.goal) else 0
-                    if settled >= settle_frames:
+                    distance = distance_to_goal(robot.data, robot.goal)
+                    visit.update(distance, robot.velocity_xy)
+                    if visit.left_after_entry:
+                        reason = "left goal after first entry"
+                        break
+                    if visit.hold_frames and np.array_equal(target, expert.home):
+                        stationary_frames += 1
+                    else:
+                        stationary_frames = 0
+                    if stationary_frames >= settle_frames:
                         break
 
                 distance = distance_to_goal(robot.data, robot.goal)
-                if settled >= settle_frames:
+                if stationary_frames >= settle_frames:
                     dataset.save_episode()
                     logger.info("Attempt %d: saved %d/%d, %.2f m from B.",
                                 attempts, dataset.num_episodes, wanted, distance)
