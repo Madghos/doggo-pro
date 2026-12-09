@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import mujoco
 import numpy as np
 
+from dog_sim.obstacle import BOX_HALF_SIZE, Obstacle
+
 
 LEGS = ("FR", "FL", "RR", "RL")
 JOINTS = [f"{leg}_{joint}" for leg in LEGS for joint in ("hip", "thigh", "calf")]
@@ -54,15 +56,15 @@ class Expert:
         )
         return np.clip(np.column_stack((hip, thigh, knee)).ravel(), *self.limits)
 
-    def action(self, data: mujoco.MjData, goal: np.ndarray) -> np.ndarray:
+    def action(self, data: mujoco.MjData, goal: np.ndarray, *, stop_at_goal: bool = True) -> np.ndarray:
         """Return the 12 joint position targets in radians, ordered by JOINTS."""
         local_goal = goal_in_body_frame(data, goal)
         distance = np.linalg.norm(local_goal)
-        if distance <= STOP_RADIUS:
+        if stop_at_goal and distance <= STOP_RADIUS:
             return self.home.copy()
 
         heading = np.arctan2(local_goal[1], local_goal[0])
-        speed = np.clip(0.7 * distance, 0.12, 0.55)
+        speed = np.clip(0.7 * distance, 0.12 if stop_at_goal else 0.25, 0.55)
         forward = speed * max(0.0, np.cos(heading))
         lateral = 0.35 * speed * np.sin(heading)
         turn = np.clip(2.0 * heading, -1.35, 1.35)
@@ -85,6 +87,34 @@ class Expert:
         feet[:, :2] += period * stance * stride[:, None] * foot_velocity
         feet[:, 2] += 0.065 * np.sin(np.pi * swing)**2
         return self._joint_targets(feet)
+
+
+class DetourExpert:
+    """Follow waypoints around an aligned box, then use the usual goal approach."""
+
+    def __init__(self, walking_expert: Expert, start: np.ndarray, goal: np.ndarray, obstacle: Obstacle):
+        self.walking_expert = walking_expert
+        center = np.array([obstacle.x, obstacle.y])
+        forward = np.array([np.cos(obstacle.yaw), np.sin(obstacle.yaw)])
+        left = np.array([-forward[1], forward[0]])
+        # Walk on the side toward which the direct route is already offset.
+        route_offset = ((start + goal) / 2 - center) @ left
+        side = 1 if route_offset >= 0 else -1
+        turn_clearance = BOX_HALF_SIZE[1] + 0.47
+        end_clearance = BOX_HALF_SIZE[0] + 0.42
+        self.waypoints = (
+            center - end_clearance * forward + side * turn_clearance * left,
+            center + end_clearance * forward + side * turn_clearance * left,
+        )
+        self.next_waypoint = 0
+
+    def action(self, data: mujoco.MjData, goal: np.ndarray) -> np.ndarray:
+        while self.next_waypoint < len(self.waypoints):
+            waypoint = self.waypoints[self.next_waypoint]
+            if distance_to_goal(data, waypoint) > 0.13:
+                return self.walking_expert.action(data, waypoint, stop_at_goal=False)
+            self.next_waypoint += 1
+        return self.walking_expert.action(data, goal)
 
 
 def distance_to_goal(data: mujoco.MjData, goal: np.ndarray) -> float:

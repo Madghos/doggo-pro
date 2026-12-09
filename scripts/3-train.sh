@@ -13,10 +13,17 @@ REPO="${1:?give the dataset repo id, for example my-hf-user/sim-pick-cube}"
 JOB="${2:-act-sim-pick-cube2}"
 shift $(( $# > 2 ? 2 : $# ))
 
+POLICY_ARGS=(--policy.type=act)
+for arg in "$@"; do
+    case "$arg" in
+        --policy.path|--policy.path=*) POLICY_ARGS=(); break ;;
+    esac
+done
+
 cd "$ROOT"
 exec uv run lerobot-train \
     --dataset.repo_id="$REPO" \
-    --policy.type=act \
+    "${POLICY_ARGS[@]}" \
     --policy.device=mps \
     --policy.private=true \
     --policy.push_to_hub=false \
