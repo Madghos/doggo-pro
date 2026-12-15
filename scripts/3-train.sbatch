@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#SBATCH --job-name=act-sim-pick-cube
+#SBATCH --job-name=act-a1-egocentric
 #SBATCH --partition=gpu_spot
 #SBATCH --gres=gpu:nvidia_geforce_rtx_4090:1
 #SBATCH --cpus-per-task=8
