@@ -11,6 +11,7 @@ from lerobot.robots import Robot, RobotConfig
 from dog_sim.expert import (
     GOAL_RADIUS, JOINTS, SETTLE_TIME, GoalVisit, distance_to_goal, goal_in_body_frame, has_fallen,
 )
+from dog_sim.obstacle import BOX_BODY, BOX_GEOM, Obstacle, add_obstacle
 
 logger = logging.getLogger(__name__)
 SCENE = Path(__file__).resolve().parent / "scene.xml"
@@ -49,6 +50,10 @@ class DogSimConfig(RobotConfig):
     start_y: float = 0.0
     goal_x: float = 1.0
     goal_y: float = 0.0
+    obstacles: bool = False
+    obstacle_x: float | None = None
+    obstacle_y: float = 0.0
+    obstacle_yaw: float = 0.0
     report_goal_result: bool = False
     park_viewer: bool = False
 
@@ -67,6 +72,11 @@ class DogSim(Robot):
         self.connected = False
         self.park_viewer = None
         self.goal = np.array([config.goal_x, config.goal_y])
+        self.default_obstacle = (
+            Obstacle(config.obstacle_x, config.obstacle_y, config.obstacle_yaw)
+            if config.obstacle_x is not None else None
+        )
+        self.obstacle_enabled = config.obstacles or self.default_obstacle is not None
         self.cameras = {}
         if config.camera:
             self.cameras = {"front": "front"} if config.legacy_observations else {
@@ -102,6 +112,8 @@ class DogSim(Robot):
 
     def connect(self, calibrate=True):
         spec = mujoco.MjSpec.from_file(self.config.scene_path)
+        if self.obstacle_enabled:
+            add_obstacle(spec)
         if self.cameras and not self.config.legacy_observations:
             overhead_height = 7.0
             if self.config.egocentric_overhead:
@@ -129,6 +141,9 @@ class DogSim(Robot):
         self.root_qpos = self.model.jnt_qposadr[root_joint]
         self.root_dof = self.model.jnt_dofadr[root_joint]
         self.goal_mocap = self.model.body("goal_marker").mocapid[0]
+        if self.obstacle_enabled:
+            self.obstacle_mocap = self.model.body(BOX_BODY).mocapid[0]
+            self.obstacle_geom = self.model.geom(BOX_GEOM).id
         self.steps_per_action = max(1, round(1 / self.config.fps / self.model.opt.timestep))
         self.model.opt.timestep = 1 / self.config.fps / self.steps_per_action
         self.reset()
@@ -148,10 +163,14 @@ class DogSim(Robot):
         if self.config.park_viewer:
             from dog_sim.viewer import ParkViewer
 
-            self.park_viewer = ParkViewer(self.data)
+            self.park_viewer = ParkViewer(self.data, obstacle_enabled=self.obstacle_enabled)
         self.connected = True
 
-    def reset(self, goal=None, *, start=None, yaw=None):
+    def reset(self, goal=None, *, start=None, yaw=None, obstacle: Obstacle | None = None):
+        if obstacle is None:
+            obstacle = self.default_obstacle
+        if obstacle is not None and not self.obstacle_enabled:
+            raise ValueError("Enable obstacles when creating DogSim before placing a box.")
         mujoco.mj_resetDataKeyframe(self.model, self.data, self.model.key("home").id)
         root = self.data.qpos[self.root_qpos : self.root_qpos + 7]
         if start is None:
@@ -163,6 +182,10 @@ class DogSim(Robot):
             goal = [self.config.goal_x, self.config.goal_y]
         self.goal = np.asarray(goal, dtype=float).copy()
         self.data.mocap_pos[self.goal_mocap, :2] = self.goal
+        self.obstacle = obstacle
+        self.obstacle_contact = False
+        if obstacle is not None:
+            obstacle.place(self.data, self.obstacle_mocap)
         mujoco.mj_forward(self.model, self.data)
         if self.park_viewer is not None:
             self.park_viewer.sync(self.data)
@@ -208,8 +231,15 @@ class DogSim(Robot):
         target = np.asarray([action[f"{joint}.pos"] for joint in JOINTS])
         target = np.clip(target, -100, 100)
         self.data.ctrl[self.actuators] = scaled_to_native(self.model, target)
-        mujoco.mj_step(self.model, self.data, nstep=self.steps_per_action)
+        if self.obstacle is None or self.obstacle_contact:
+            mujoco.mj_step(self.model, self.data, nstep=self.steps_per_action)
+        else:
+            for _ in range(self.steps_per_action):
+                mujoco.mj_step(self.model, self.data)
+                self._check_obstacle_contact()
         mujoco.mj_forward(self.model, self.data)
+        if self.obstacle is not None:
+            self._check_obstacle_contact()
         if self.park_viewer is not None:
             self.park_viewer.sync(self.data)
         if self.config.report_goal_result:
@@ -218,6 +248,11 @@ class DogSim(Robot):
             self.goal_visit.update(distance, self.velocity_xy)
             self.fell_during_rollout |= has_fallen(self.data)
         return q_to_dict(target)
+
+    def _check_obstacle_contact(self) -> None:
+        self.obstacle_contact |= bool(
+            np.any(self.data.contact.geom[:self.data.ncon] == self.obstacle_geom)
+        )
 
     def disconnect(self):
         if self.connected:
@@ -233,10 +268,11 @@ class DogSim(Robot):
                     hold_seconds >= SETTLE_TIME
                     and not self.goal_visit.left_after_entry
                     and not self.fell_during_rollout
+                    and not self.obstacle_contact
                 )
                 logger.info(
                     "Goal result: %s | A-to-B: %.3f m | closest: %.3f m | final: %.3f m | "
-                    "final hold: %.2f s | left goal after first entry: %s | fall: %s",
+                    "final hold: %.2f s | left goal after first entry: %s | fall: %s | collision: %s",
                     "PASS" if reached else "MISS",
                     self.initial_goal_distance,
                     self.closest_goal_distance,
@@ -244,4 +280,5 @@ class DogSim(Robot):
                     hold_seconds,
                     "yes" if self.goal_visit.left_after_entry else "no",
                     "yes" if self.fell_during_rollout else "no",
+                    "yes" if self.obstacle_contact else "no",
                 )

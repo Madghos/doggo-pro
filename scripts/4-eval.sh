@@ -1,34 +1,33 @@
 #!/usr/bin/env bash
-# Let a trained policy drive the simulated SO-101 for 40 seconds.
-#
-# Usage:
-#   bash scripts/4-eval.sh [checkpoint-dir] [extra lerobot-rollout args...]
-#
-# Copy the checkpoint from the cluster first, for example with rsync. The
-# default is outputs/train/act-sim-pick-cube/checkpoints/last/pretrained_model.
+# Usage: bash scripts/4-eval.sh [model-directory] [extra lerobot-rollout args...]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CKPT="${1:-$ROOT/outputs/train/act-sim-pick-cube/checkpoints/last/pretrained_model}"
-shift $(( $# > 1 ? 1 : $# ))
-
-bash "$ROOT/scripts/0-fetch-model.sh" >/dev/null
-cd "$ROOT"
-
-if [ "$(uname)" = "Darwin" ]; then
-    export DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/opt/ffmpeg@7/lib
+MODEL="${1:-outputs/models/act-a1-obstacle-v4-ft}"
+SCENE_ARGS=()
+if (( $# > 0 )); then
+    shift
+else
+    SCENE_ARGS=(--robot.egocentric_overhead=true --robot.goal_x=2.2
+        --robot.obstacle_x=1.1 --robot.obstacle_y=-0.14 --duration=30)
 fi
 
-# so101_sim sets its physics steps from --robot.fps (default 30), not from
-# --fps. If you change --fps, give the same value to --robot.fps.
-exec uv run lerobot-rollout \
+cd "$ROOT"
+if [[ -d "$MODEL" ]]; then
+    MODEL="$(cd "$MODEL" && pwd)"
+fi
+
+exec uv run --no-sync python -c 'import dog_sim.robot; from lerobot.scripts.lerobot_rollout import main; main()' \
     --strategy.type=base \
-    --policy.path="$CKPT" \
-    --robot.type=so101_sim \
-    --robot.discover_packages_path=so101_sim \
-    --task="Pick up the red cube and put it on the green disk" \
+    --policy.path="$MODEL" \
+    --robot.type=dog_sim \
+    --task="Walk to point B" \
     --fps=30 \
     --robot.fps=30 \
     --duration=20 \
-    --display_data=true \
+    --display_data=false \
+    --robot.park_viewer=true \
+    --robot.report_goal_result=true \
+    --return_to_initial_position=false \
+    "${SCENE_ARGS[@]}" \
     "$@"

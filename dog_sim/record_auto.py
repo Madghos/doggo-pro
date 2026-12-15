@@ -20,7 +20,8 @@ from lerobot.utils.visualization_utils import (
     shutdown_visualization,
 )
 
-from dog_sim.expert import Expert, GOAL_RADIUS, SETTLE_TIME, GoalVisit, distance_to_goal, has_fallen
+from dog_sim.expert import DetourExpert, Expert, GOAL_RADIUS, SETTLE_TIME, GoalVisit, distance_to_goal, has_fallen
+from dog_sim.obstacle import Obstacle
 from dog_sim.robot import DogSim, DogSimConfig, native_to_scaled, q_to_dict
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,7 @@ class RecordAutoConfig:
     goal_jitter: float = 0.0
     # Sample the start position, initial heading, and goal relative to the start.
     diverse_routes: bool = False
+    obstacles: bool = False  # Cycle through clear, left and right routes.
     goal_hold_s: float = 4.0
     seed: int | None = None
     camera: bool = True
@@ -58,6 +60,20 @@ def sample_direction(rng: np.random.Generator) -> np.ndarray:
     return np.array([np.cos(angle), np.sin(angle)])
 
 
+def sample_obstacle_route(rng: np.random.Generator, origin: np.ndarray, side: int):
+    spawn = origin + START_JITTER_RADIUS * np.sqrt(rng.random()) * sample_direction(rng)
+    bearing = rng.uniform(-np.pi, np.pi)
+    forward = np.array([np.cos(bearing), np.sin(bearing)])
+    left = np.array([-forward[1], forward[0]])
+    distance = rng.uniform(2.0, ROUTE_DISTANCE_MAX)
+    goal = spawn + distance * forward
+    # Offset the box opposite the intended passing side; it still blocks the direct path.
+    center = spawn + rng.uniform(0.45, 0.55) * distance * forward - side * rng.uniform(0.10, 0.18) * left
+    obstacle = Obstacle(*center, yaw=bearing)
+    yaw = bearing + rng.uniform(-0.55, 0.55)
+    return spawn, goal, yaw, obstacle
+
+
 @parser.wrap()
 def record_auto(cfg: RecordAutoConfig) -> LeRobotDataset:
     init_logging()
@@ -65,7 +81,8 @@ def record_auto(cfg: RecordAutoConfig) -> LeRobotDataset:
     center = np.array([cfg.goal_x, cfg.goal_y])
     if not np.isfinite([*start, *center, cfg.goal_jitter]).all() or cfg.goal_jitter < 0:
         raise ValueError("Use finite coordinates and a nonnegative goal_jitter.")
-    if not cfg.diverse_routes and np.linalg.norm(center - start) <= GOAL_RADIUS + cfg.goal_jitter:
+    diverse_routes = cfg.diverse_routes or cfg.obstacles
+    if not diverse_routes and np.linalg.norm(center - start) <= GOAL_RADIUS + cfg.goal_jitter:
         raise ValueError("The start must be outside the goal radius for every sampled goal.")
     duration = cfg.dataset.episode_time_s
     if not np.isfinite(cfg.goal_hold_s) or cfg.goal_hold_s < SETTLE_TIME:
@@ -79,7 +96,8 @@ def record_auto(cfg: RecordAutoConfig) -> LeRobotDataset:
         fps=cfg.dataset.fps,
         camera=cfg.camera,
         legacy_observations=cfg.legacy_observations,
-        egocentric_overhead=cfg.egocentric_overhead,
+        egocentric_overhead=cfg.egocentric_overhead or cfg.obstacles,
+        obstacles=cfg.obstacles,
         start_x=cfg.start_x,
         start_y=cfg.start_y,
         goal_x=cfg.goal_x,
@@ -122,8 +140,16 @@ def record_auto(cfg: RecordAutoConfig) -> LeRobotDataset:
                 visualization_started = True
             while dataset.num_episodes < wanted and attempts < 2 * wanted:
                 attempts += 1
-                direction = sample_direction(rng)
-                if cfg.diverse_routes:
+                # Retry the same category after a rejected episode to keep the counts balanced.
+                side = (0, 1, -1)[dataset.num_episodes % 3] if cfg.obstacles else 0
+                controller = expert
+                route = {0: "clear", 1: "left", -1: "right"}[side]
+                if side:
+                    spawn, goal, yaw, obstacle = sample_obstacle_route(rng, start, side)
+                    robot.reset(goal, start=spawn, yaw=yaw, obstacle=obstacle)
+                    controller = DetourExpert(expert, spawn, goal, obstacle)
+                elif diverse_routes:
+                    direction = sample_direction(rng)
                     spawn = start + START_JITTER_RADIUS * np.sqrt(rng.random()) * direction
                     short_route = rng.random() < SHORT_ROUTE_FRACTION
                     near = ROUTE_DISTANCE_MIN if short_route else SHORT_ROUTE_DISTANCE_MAX
@@ -131,13 +157,14 @@ def record_auto(cfg: RecordAutoConfig) -> LeRobotDataset:
                     goal = spawn + sample_direction(rng) * rng.uniform(near, far)
                     robot.reset(goal, start=spawn, yaw=rng.uniform(-np.pi, np.pi))
                 else:
+                    direction = sample_direction(rng)
                     robot.reset(center + cfg.goal_jitter * np.sqrt(rng.random()) * direction)
                 visit = GoalVisit()
                 stationary_frames = 0
                 reason = "time limit"
                 for _ in range(max_frames):
                     observation = robot.get_observation()
-                    target = expert.action(robot.data, robot.goal)
+                    target = controller.action(robot.data, robot.goal)
                     action = robot.send_action(q_to_dict(native_to_scaled(robot.model, target)))
                     frame = {
                         **build_dataset_frame(dataset.features, observation, prefix=OBS_STR),
@@ -147,6 +174,9 @@ def record_auto(cfg: RecordAutoConfig) -> LeRobotDataset:
                     dataset.add_frame(frame)
                     if cfg.display_data:
                         log_visualization_data("rerun", observation=observation, action=action)
+                    if robot.obstacle_contact:
+                        reason = "obstacle contact"
+                        break
                     if has_fallen(robot.data):
                         reason = "fall"
                         break
@@ -165,12 +195,12 @@ def record_auto(cfg: RecordAutoConfig) -> LeRobotDataset:
                 distance = distance_to_goal(robot.data, robot.goal)
                 if stationary_frames >= settle_frames:
                     dataset.save_episode()
-                    logger.info("Attempt %d: saved %d/%d, %.2f m from B.",
-                                attempts, dataset.num_episodes, wanted, distance)
+                    logger.info("Attempt %d (%s): saved %d/%d, %.2f m from B.",
+                                attempts, route, dataset.num_episodes, wanted, distance)
                 else:
                     dataset.clear_episode_buffer()
-                    logger.warning("Attempt %d discarded (%s), %.2f m from B.",
-                                   attempts, reason, distance)
+                    logger.warning("Attempt %d (%s) discarded (%s), %.2f m from B.",
+                                   attempts, route, reason, distance)
     finally:
         robot.disconnect()
         if visualization_started:
